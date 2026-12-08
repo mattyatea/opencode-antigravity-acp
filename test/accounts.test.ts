@@ -297,6 +297,86 @@ describe("account rotation on quota", () => {
     await bridge.disposeAll()
   })
 
+  test("the rotation notice is not localStatus, so the retried answer stays in handoff history", async () => {
+    const { ctx } = makeMockCtx()
+    const f = makeFactory({ default: [failWithQuota], "/tmp/agy-sub": [say("kept")] })
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
+      createProc: f.create,
+      accounts: twoAccounts,
+    })
+    const lm = bridge.createLanguageModel("gemini-4-hydrogen")
+    const parts = await readAllParts((await lm.doStream(turn("gemini-4-hydrogen", "ses-rot-6"))).stream)
+    const marked = parts.filter((p) => p.providerMetadata?.["antigravity-acp"]?.localStatus === true)
+    expect(marked).toEqual([])
+    await bridge.disposeAll()
+  })
+
+  test("a transient non-quota API error keeps the account and uses the upstream breaker", async () => {
+    const { ctx } = makeMockCtx()
+    const transient: PromptBehavior = async () => {
+      throw new Error("API error (attempt 1): UNAVAILABLE (code 503): backend overloaded")
+    }
+    const f = makeFactory({ default: [transient], "/tmp/agy-sub": [say("unused")] })
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
+      createProc: f.create,
+      accounts: twoAccounts,
+    })
+    const lm = bridge.createLanguageModel("gemini-4-hydrogen")
+    const parts = await readAllParts((await lm.doStream(turn("gemini-4-hydrogen", "ses-rot-7"))).stream)
+    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("quota_cooldown")
+    expect(f.procs.map((p) => p.account)).toEqual(["default"])
+    expect(f.procs[0]!.fake._state.killed).toBe(false)
+    await bridge.disposeAll()
+  })
+
+  test("three accounts: two rotations in one stream, then the third account answers", async () => {
+    const { ctx } = makeMockCtx()
+    const f = makeFactory({
+      default: [quotaChunk],
+      "/tmp/agy-sub": [quotaChunk],
+      "/tmp/agy-third": [say("third answer")],
+    })
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
+      createProc: f.create,
+      accounts: {
+        accounts: [...twoAccounts.accounts, { id: "third", geminiDir: "/tmp/agy-third" }],
+        exhaustedMs: twoAccounts.exhaustedMs,
+      },
+    })
+    const lm = bridge.createLanguageModel("gemini-4-hydrogen")
+    const parts = await readAllParts((await lm.doStream(turn("gemini-4-hydrogen", "ses-rot-8"))).stream)
+    expect(f.procs.map((p) => p.account)).toEqual(["default", "/tmp/agy-sub", "/tmp/agy-third"])
+    expect(parts.filter((p) => p.type === "stream-start").length).toBe(1)
+    const finishes = parts.filter((p) => p.type === "finish")
+    expect(finishes.length).toBe(1)
+    expect(finishes[0].finishReason.raw).not.toBe(ACCOUNT_ROTATED_FINISH)
+    expect(textOf(parts)).toContain("third answer")
+    await bridge.disposeAll()
+  })
+
+  test("three accounts all exhausted end at the breaker without leaking account_rotated", async () => {
+    const { ctx } = makeMockCtx()
+    const f = makeFactory({
+      default: [quotaChunk],
+      "/tmp/agy-sub": [quotaChunk],
+      "/tmp/agy-third": [quotaChunk],
+    })
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
+      createProc: f.create,
+      accounts: {
+        accounts: [...twoAccounts.accounts, { id: "third", geminiDir: "/tmp/agy-third" }],
+        exhaustedMs: twoAccounts.exhaustedMs,
+      },
+    })
+    const lm = bridge.createLanguageModel("gemini-4-hydrogen")
+    const parts = await readAllParts((await lm.doStream(turn("gemini-4-hydrogen", "ses-rot-9"))).stream)
+    expect(f.procs.length).toBe(3)
+    const finishes = parts.filter((p) => p.type === "finish")
+    expect(finishes.length).toBe(1)
+    expect(finishes[0].finishReason.raw).toBe("quota_cooldown")
+    await bridge.disposeAll()
+  })
+
   test("a single account keeps the upstream breaker behavior", async () => {
     const { ctx } = makeMockCtx()
     const f = makeFactory({ default: [failWithQuota] })

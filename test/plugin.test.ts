@@ -45,12 +45,15 @@ const bridgeEnv = [
   "ANTIGRAVITY_ACP_DEBUG_TOOLS",
   "ANTIGRAVITY_ACP_DEBUG_TOOLS_FILE",
   "ANTIGRAVITY_ACP_PREAMBLE",
+  "ANTIGRAVITY_ACP_ACCOUNTS_FILE",
 ] as const
 let previousBridgeEnv: (string | undefined)[]
 beforeEach(() => {
   previousBridgeEnv = bridgeEnv.map((key) => process.env[key])
   for (const key of bridgeEnv) delete process.env[key]
   process.env.ANTIGRAVITY_ACP_PREAMBLE = "off"
+  // Keep the developer's real accounts file out of the tests: single default login.
+  process.env.ANTIGRAVITY_ACP_ACCOUNTS_FILE = path.join(os.tmpdir(), "antigravity-acp-accounts.test-missing.json")
 })
 afterEach(() => {
   for (const [index, key] of bridgeEnv.entries()) {

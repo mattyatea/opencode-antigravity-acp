@@ -222,6 +222,9 @@ interface WarmSpare {
 /** Finish reason of a turn that stopped on quota and moved to another account; the stream wrapper retries it. */
 export const ACCOUNT_ROTATED_FINISH = "account_rotated"
 
+/** Upstream errors that mean the account ran out of quota (as opposed to a transient failure). */
+const ACCOUNT_QUOTA_PATTERN = /RESOURCE_EXHAUSTED|Individual quota reached|\(code 429\)/i
+
 const STORAGE_KEY_PREFIX = "antigravity-acp:session:"
 const PREAMBLE_STORAGE_KEY_PREFIX = "antigravity-acp:preamble:"
 const ACCOUNT_STORAGE_KEY_PREFIX = "antigravity-acp:account:"
@@ -844,8 +847,12 @@ export class SessionBridgeManager {
    * session to the next usable account. Returns that account, or undefined
    * when there is only one account or every other one is exhausted too.
    */
-  private rotateAccountOnQuota(s: BridgeSession, bucket: QuotaBucket): AcpAccount | undefined {
+  private rotateAccountOnQuota(s: BridgeSession, bucket: QuotaBucket, message: string): AcpAccount | undefined {
     if (this.accountsConfig.accounts.length < 2) return undefined
+    // Only real quota exhaustion moves accounts. Other upstream errors that
+    // match API_ERROR_ABORT_PATTERN (transient 5xx, overload) keep the
+    // upstream 60s pool breaker and leave the account and session alone.
+    if (!ACCOUNT_QUOTA_PATTERN.test(message)) return undefined
     const current = s.accountId ?? this.accountsConfig.accounts[0]!.id
     this.accountExhausted.set(`${current}\0${bucket}`, Date.now() + this.accountsConfig.exhaustedMs)
     const next = this.pickAccount(bucket, current)
@@ -870,13 +877,15 @@ export class SessionBridgeManager {
     detail: string,
   ): void {
     s.lastError = `Account "${from}" hit its ${bucket} quota; switched to "${to.id}".`
+    // Not tagged localStatus: the notice shares an assistant message with real
+    // model output, and a localStatus part drops that whole message from the
+    // text handoff that restores history on the new account.
     if (turn.hasContent) {
       this.finishTurnCleanStop(
         s,
         turn,
         `Antigravity account "${from}" hit its ${bucket} quota; switched to account "${to.id}". Send your message again to continue:\n${detail.trim()}`,
         "quota_account_switched",
-        true,
       )
       return
     }
@@ -885,7 +894,7 @@ export class SessionBridgeManager {
       turn,
       `[Antigravity] account "${from}" hit its ${bucket} quota → retrying on account "${to.id}".\n\n`,
       ACCOUNT_ROTATED_FINISH,
-      true,
+      false,
       `rotation_${Date.now()}`,
     )
   }
@@ -2562,7 +2571,7 @@ export class SessionBridgeManager {
           // Multi-account: move to the next account with quota left instead of
           // tripping the pool breaker (only when every account is exhausted).
           const fromAccount = s.accountId ?? this.accountsConfig.accounts[0]!.id
-          const nextAccount = this.rotateAccountOnQuota(s, bucket)
+          const nextAccount = this.rotateAccountOnQuota(s, bucket, text)
           if (nextAccount) {
             this.finishTurnAfterRotation(s, turn, bucket, fromAccount, nextAccount, text)
             this.notifyChanged(s.sessionID)
@@ -3268,7 +3277,7 @@ export class SessionBridgeManager {
                     const bucket = quotaBucketForModel(s.lastModelId ?? modelID)
                     // Multi-account: move to the next account with quota left.
                     const fromAccount = s.accountId ?? bridge.accountsConfig.accounts[0]!.id
-                    const nextAccount = bridge.rotateAccountOnQuota(s, bucket)
+                    const nextAccount = bridge.rotateAccountOnQuota(s, bucket, error.message)
                     if (nextAccount) {
                       bridge.finishTurnAfterRotation(s, turn, bucket, fromAccount, nextAccount, error.message)
                       bridge.notifyChanged(sessionID)

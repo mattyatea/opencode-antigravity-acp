@@ -98,7 +98,11 @@ export function loadAccountsConfig(env: NodeJS.ProcessEnv = process.env): AcpAcc
   }
   try {
     return parseAccountsConfig(JSON.parse(text), env)
-  } catch {
+  } catch (err) {
+    // A typo must not look like "rotation configured but never triggering".
+    console.warn(
+      `[antigravity-acp] ignoring invalid accounts file ${file}: ${err instanceof Error ? err.message : String(err)}`,
+    )
     return DEFAULT_ACCOUNTS_CONFIG
   }
 }
