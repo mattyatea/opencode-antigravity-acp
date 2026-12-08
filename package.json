@@ -1,5 +1,5 @@
 {
-  "name": "@aislopinc/opencode-antigravity-acp",
+  "name": "@aislop-inc/opencode-antigravity-acp",
   "version": "0.3.0",
   "description": "Use your Antigravity subscription models in OpenCode via the official agy acp protocol, with multiple accounts and automatic rotation on quota errors (fork of opencode-antigravity-acp).",
   "author": "system1970",

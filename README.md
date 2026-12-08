@@ -1,6 +1,6 @@
-# @aislopinc/opencode-antigravity-acp
+# @aislop-inc/opencode-antigravity-acp
 
-[![npm](https://img.shields.io/npm/v/@aislopinc/opencode-antigravity-acp.svg)](https://www.npmjs.com/package/@aislopinc/opencode-antigravity-acp)
+[![npm](https://img.shields.io/npm/v/@aislop-inc/opencode-antigravity-acp.svg)](https://www.npmjs.com/package/@aislop-inc/opencode-antigravity-acp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 > Fork of [system1970/opencode-antigravity-acp](https://github.com/system1970/opencode-antigravity-acp) that adds
@@ -93,7 +93,7 @@ This plugin follows the same official-harness architecture used by tools like **
 ### Option 1: Install via OpenCode CLI (Recommended)
 
 ```bash
-opencode plugin add @aislopinc/opencode-antigravity-acp
+opencode plugin add @aislop-inc/opencode-antigravity-acp
 opencode service restart
 ```
 
