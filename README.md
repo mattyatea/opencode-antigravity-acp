@@ -152,6 +152,18 @@ An entry without `geminiDir` uses the normal `agy` login. Accounts are tried in 
 plugin loads; run `/reload` after editing it. Without the file the plugin uses the normal login only, exactly like
 upstream.
 
+### Bypass all permissions
+
+Add `"bypassPermissions": true` to the same file (or set `ANTIGRAVITY_ACP_BYPASS_PERMISSIONS=1`) to let agy run every
+command and edit without asking and without its terminal sandbox:
+
+- `agy acp` is started with `--dangerously-skip-permissions`.
+- The **Auto** approval mode is sent to agy as its `default` mode, because agy's `auto` mode turns the terminal
+  sandbox on (no network access, hidden folders).
+
+Commands then run on your machine with your full privileges. Google's ACP guide recommends this only in a sandboxed
+or disposable environment.
+
 > **Terms of Service.** Each account must be your own and used within its own plan. The Antigravity terms prohibit
 > "sharing, pooling, or reselling individual entitlements across multiple users". Moving to another account when one
 > runs out of quota can still be judged as pooling, and suspended accounts may be linked. You take that risk.

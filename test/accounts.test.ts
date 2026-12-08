@@ -162,6 +162,43 @@ describe("accounts config", () => {
   })
 })
 
+describe("bypassPermissions", () => {
+  async function runOnce(accounts: AcpAccountsConfig) {
+    const { ctx } = makeMockCtx()
+    const modes: string[] = []
+    const f = makeFactory({})
+    const create = (opts: any) => {
+      const fake = f.create(opts)
+      fake.setMode = async (_sid: string, mode: string) => {
+        modes.push(mode)
+      }
+      return fake
+    }
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, { createProc: create, accounts })
+    const lm = bridge.createLanguageModel("gemini-4-hydrogen")
+    await readAllParts((await lm.doStream(turn("gemini-4-hydrogen", "ses-bypass"))).stream)
+    await bridge.disposeAll()
+    return { opts: f.procs[0]!.opts, modes }
+  }
+
+  test("parses the flag", () => {
+    expect(parseAccountsConfig({ bypassPermissions: true }).bypassPermissions).toBe(true)
+    expect(parseAccountsConfig({ bypassPermissions: "yes" }).bypassPermissions).toBeUndefined()
+  })
+
+  test("spawns with --dangerously-skip-permissions and runs Auto as agy's unsandboxed default mode", async () => {
+    const { opts, modes } = await runOnce({ ...DEFAULT_ACCOUNTS_CONFIG, bypassPermissions: true })
+    expect(opts.dangerouslySkipPermissions).toBe(true)
+    expect(modes).toEqual(["default"])
+  })
+
+  test("off by default: no skip flag, Auto stays agy's auto mode", async () => {
+    const { opts, modes } = await runOnce(DEFAULT_ACCOUNTS_CONFIG)
+    expect(opts.dangerouslySkipPermissions).toBe(false)
+    expect(modes).toEqual(["auto"])
+  })
+})
+
 describe("account rotation on quota", () => {
   test("a quota-failed prompt is retried on the next account in the same stream", async () => {
     const { ctx, store } = makeMockCtx()

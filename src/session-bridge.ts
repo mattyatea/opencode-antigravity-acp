@@ -504,6 +504,12 @@ export class SessionBridgeManager {
   private warmedIdleSessions: string[] = []
   private readonly readPreamble: typeof readAcpPreamble
   private readonly accountsConfig: AcpAccountsConfig
+  /**
+   * Bypass all permissions: spawn `agy acp --dangerously-skip-permissions` and
+   * run the "Auto" approval mode as agy's `default` mode, because agy's `auto`
+   * mode turns the terminal sandbox on (no network, hidden paths).
+   */
+  readonly bypassPermissions: boolean
   /** `${accountId}\0${bucket}` → time until which the account is skipped for that quota pool. */
   private accountExhausted = new Map<string, number>()
   /** Account that last worked per quota pool: new sessions start there. */
@@ -524,6 +530,8 @@ export class SessionBridgeManager {
     },
   ) {
     this.accountsConfig = options?.accounts ?? loadAccountsConfig()
+    this.bypassPermissions =
+      this.accountsConfig.bypassPermissions === true || process.env.ANTIGRAVITY_ACP_BYPASS_PERMISSIONS === "1"
     this.onStateChanged = onStateChanged
     this.onCatalogChanged = options?.onCatalogChanged
     this.discoverModelsFn = options?.discoverModels ?? ((cwd) => discoverAcpModels(cwd))
@@ -756,6 +764,11 @@ export class SessionBridgeManager {
       this.sessions.set(sessionID, s)
     }
     return s
+  }
+
+  /** Mode sent to agy. With bypassPermissions, "auto" becomes "default" so agy does not sandbox commands. */
+  private agyMode(mode: AcpMode): AcpMode {
+    return this.bypassPermissions && mode === "auto" ? "default" : mode
   }
 
   // ---- Multi-account -------------------------------------------------------
@@ -1082,7 +1095,7 @@ export class SessionBridgeManager {
       const spareAccountId = this.spawnAccountId()
       const proc = this.createProcFn({
         cwd: this.defaultCwd,
-        dangerouslySkipPermissions: false,
+        dangerouslySkipPermissions: this.bypassPermissions,
         ...this.procAccountOptions(spareAccountId),
         onUpdate: (_sid, update) => {
           if (holder.owner) this.handleAcpUpdate(holder.owner, update)
@@ -1207,7 +1220,7 @@ export class SessionBridgeManager {
     s.mode = mode
     if (s.proc && !s.proc.isClosed && s.acpSessionId) {
       try {
-        await s.proc.setMode(s.acpSessionId, mode)
+        await s.proc.setMode(s.acpSessionId, this.agyMode(mode))
         s.lastModeApplied = mode
       } catch (err) {
         s.lastError = err instanceof Error ? err.message : String(err)
@@ -1736,8 +1749,8 @@ export class SessionBridgeManager {
             s.lastModelId = undefined
             s.lastModeApplied = undefined
             s.lastError = null
-            if (s.mode !== "default") {
-              await proc.setMode(s.acpSessionId, s.mode).catch(() => {})
+            if (s.mode !== "default" || this.bypassPermissions) {
+              await proc.setMode(s.acpSessionId, this.agyMode(s.mode)).catch(() => {})
               s.lastModeApplied = s.mode
             }
             await this.runStorageSet(s.sessionID, s.acpSessionId)
@@ -1828,7 +1841,7 @@ export class SessionBridgeManager {
       } else {
         proc = this.createProcFn({
           cwd: s.cwd,
-          dangerouslySkipPermissions: false,
+          dangerouslySkipPermissions: this.bypassPermissions,
           ...this.procAccountOptions(spawnAccountId),
           onUpdate: (_sid, update) => this.handleAcpUpdate(s, update),
           onPermissionRequest: (params) => this.handlePermissionRequest(s, params),
@@ -1974,8 +1987,8 @@ export class SessionBridgeManager {
           }
         }
 
-        if (s.mode !== "default") {
-          await proc.setMode(s.acpSessionId, s.mode).catch(() => {})
+        if (s.mode !== "default" || this.bypassPermissions) {
+          await proc.setMode(s.acpSessionId, this.agyMode(s.mode)).catch(() => {})
           s.lastModeApplied = s.mode
         }
         if (this.disposed) throw new PluginDisposedError()
@@ -2108,7 +2121,7 @@ export class SessionBridgeManager {
         : { outcome: "cancelled" }
     }
 
-    if (s.mode === "auto") {
+    if (s.mode === "auto" || this.bypassPermissions) {
       return allowOpt
         ? { outcome: "selected", optionId: allowOpt.optionId }
         : { outcome: "cancelled" }

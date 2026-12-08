@@ -20,6 +20,8 @@ export interface AcpAccountsConfig {
   readonly accounts: readonly AcpAccount[]
   /** How long an account stays skipped for a quota pool after it hit that pool's limit. */
   readonly exhaustedMs: number
+  /** Run agy with every permission granted and without its terminal sandbox. */
+  readonly bypassPermissions?: boolean
 }
 
 export const DEFAULT_ACCOUNT_ID = "default"
@@ -65,7 +67,7 @@ function expandHome(p: string, env: NodeJS.ProcessEnv): string {
  */
 export function parseAccountsConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env): AcpAccountsConfig {
   if (!raw || typeof raw !== "object") return DEFAULT_ACCOUNTS_CONFIG
-  const obj = raw as { accounts?: unknown; exhaustedMinutes?: unknown }
+  const obj = raw as { accounts?: unknown; exhaustedMinutes?: unknown; bypassPermissions?: unknown }
   const seen = new Set<string>()
   const accounts: AcpAccount[] = []
   if (Array.isArray(obj.accounts)) {
@@ -85,6 +87,7 @@ export function parseAccountsConfig(raw: unknown, env: NodeJS.ProcessEnv = proce
   return {
     accounts: accounts.length > 0 ? accounts : DEFAULT_ACCOUNTS_CONFIG.accounts,
     exhaustedMs: minutes * 60_000,
+    ...(obj.bypassPermissions === true ? { bypassPermissions: true } : {}),
   }
 }
 
