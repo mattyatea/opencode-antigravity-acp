@@ -155,6 +155,8 @@ interface ActiveTurn {
   promptError?: Error
   /** Set once any model output (text, reasoning, tool) reached the stream: a quota retry would duplicate it. */
   hasContent?: boolean
+  /** Native `call_mcp_tool` calls identified as wrappers of relayed OpenCode calls (they must not block the flush). */
+  relayWrapperIds?: Set<string>
 }
 
 interface BridgeSession {
@@ -217,6 +219,21 @@ interface WarmSpare {
   cwd: string
   holder: { owner?: BridgeSession }
   accountId: string
+}
+
+/**
+ * True for agy tool calls that only wrap a relayed OpenCode tool call. agy
+ * 1.5.26 loads client MCP servers lazily, so a relayed call shows up as its
+ * own `call_mcp_tool` with `ServerName: "oc"` instead of `mcp_oc_<tool>`.
+ * Treating that wrapper as an open native tool deadlocks the relay: the flush
+ * waits for the wrapper, and the wrapper waits for the relayed result.
+ */
+export function isOcRelayToolCall(name: string, rawInput: unknown): boolean {
+  if (name.startsWith("mcp_oc_")) return true
+  if (name !== "call_mcp_tool") return false
+  const input = rawInput && typeof rawInput === "object" ? (rawInput as Record<string, unknown>) : undefined
+  const server = input?.ServerName ?? input?.serverName ?? input?.server_name ?? input?.server
+  return server === "oc"
 }
 
 /** Finish reason of a turn that stopped on quota and moved to another account; the stream wrapper retries it. */
@@ -2085,7 +2102,7 @@ export class SessionBridgeManager {
 
     const toolName = String(params.toolCall?.name ?? params.toolCall?.kind ?? "unknown")
     // Always allow the internal MCP relay inside ACP: OpenCode itself enforces real permissions when running the tool!
-    if (toolName.startsWith("mcp_oc_")) {
+    if (isOcRelayToolCall(toolName, (params.toolCall as any)?.rawInput ?? (params.toolCall as any)?.args)) {
       return allowOpt
         ? { outcome: "selected", optionId: allowOpt.optionId }
         : { outcome: "cancelled" }
@@ -2319,7 +2336,10 @@ export class SessionBridgeManager {
     }
     // Remaining open native tools block the normal flush. A question with no
     // identifiable native call may still ask the user, so it is not dropped.
-    if (turn.activeNativeTools.size > 0 && !bypass) return
+    // agy's `call_mcp_tool` wrappers around relayed calls never block: they
+    // finish only after the relayed call they wrap has been answered.
+    const blockingNativeTools = [...turn.activeNativeTools.keys()].filter((id) => !turn.relayWrapperIds?.has(id))
+    if (blockingNativeTools.length > 0 && !bypass) return
     if (settleIds.size === 0) this.closeOpenBlocks(turn)
 
     for (const call of unsent) {
@@ -2626,10 +2646,18 @@ export class SessionBridgeManager {
       const status = String(update.status ?? "")
       // OpenCode requires the result to use the name emitted on the call.
       let displayName = turn.activeNativeTools.get(callId)
+      const updateName = String(update.name ?? update.kind ?? "tool")
+      const updateInput = update.rawInput ?? update.args
+      if (displayName !== undefined && isOcRelayToolCall(updateName, updateInput)) {
+        // The wrapper was only recognisable from a later update: keep showing
+        // it, but stop it from blocking the relayed call it is waiting on.
+        ;(turn.relayWrapperIds ??= new Set()).add(callId)
+        if (turn.pendingMcpCalls.size > 0) this.tryFlushToolCalls(s, turn)
+      }
       if (displayName === undefined) {
-        const name = String(update.name ?? update.kind ?? "tool")
+        const name = updateName
         // Relayed MCP calls already have their own OpenCode tool parts.
-        if (name.startsWith("mcp_oc_")) {
+        if (isOcRelayToolCall(name, updateInput)) {
           turn.relayedUpdateIds.add(callId)
           return
         }
