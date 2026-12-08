@@ -1,16 +1,16 @@
 {
-  "name": "opencode-antigravity-acp",
-  "version": "0.2.2",
-  "description": "Use your Antigravity subscription models in OpenCode via the official agy acp protocol, with seamless cross-model switching via plain-text handoff, Code Mode default, and Pure ACP opt-out.",
+  "name": "@aislopinc/opencode-antigravity-acp",
+  "version": "0.3.0",
+  "description": "Use your Antigravity subscription models in OpenCode via the official agy acp protocol, with multiple accounts and automatic rotation on quota errors (fork of opencode-antigravity-acp).",
   "author": "system1970",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/system1970/opencode-antigravity-acp.git"
+    "url": "git+https://github.com/mattyatea/opencode-antigravity-acp.git"
   },
-  "homepage": "https://github.com/system1970/opencode-antigravity-acp#readme",
+  "homepage": "https://github.com/mattyatea/opencode-antigravity-acp#readme",
   "bugs": {
-    "url": "https://github.com/system1970/opencode-antigravity-acp/issues"
+    "url": "https://github.com/mattyatea/opencode-antigravity-acp/issues"
   },
   "keywords": [
     "opencode",
@@ -19,7 +19,8 @@
     "acp",
     "agent-client-protocol",
     "mcp",
-    "codemode"
+    "codemode",
+    "multi-account"
   ],
   "type": "module",
   "exports": {
@@ -51,5 +52,11 @@
     "typescript": "^5.8.0",
     "vite": "^7.0.0",
     "vite-plugin-solid": "^2.11.0"
+  },
+  "contributors": [
+    "mattyatea"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }

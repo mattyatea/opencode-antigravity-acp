@@ -1,8 +1,10 @@
-# opencode-antigravity-acp
+# @aislopinc/opencode-antigravity-acp
 
-[![npm](https://img.shields.io/npm/v/opencode-antigravity-acp.svg)](https://www.npmjs.com/package/opencode-antigravity-acp)
-[![CI](https://github.com/system1970/opencode-antigravity-acp/actions/workflows/ci.yml/badge.svg)](https://github.com/system1970/opencode-antigravity-acp/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@aislopinc/opencode-antigravity-acp.svg)](https://www.npmjs.com/package/@aislopinc/opencode-antigravity-acp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+> Fork of [system1970/opencode-antigravity-acp](https://github.com/system1970/opencode-antigravity-acp) that adds
+> [multiple accounts with automatic rotation on quota errors](#multiple-accounts). Everything else follows upstream.
 
 Use your **Antigravity subscription models** inside **OpenCode Desktop & CLI** through Google's official local `agy acp` stdio protocol — seamless cross-model & same-process model switching via plain-text-only handoff, Code Mode by default, with Pure ACP opt-out.
 
@@ -91,22 +93,68 @@ This plugin follows the same official-harness architecture used by tools like **
 ### Option 1: Install via OpenCode CLI (Recommended)
 
 ```bash
-opencode plugin add opencode-antigravity-acp
+opencode plugin add @aislopinc/opencode-antigravity-acp
 opencode service restart
 ```
 
-*(You can also install directly from GitHub via `opencode plugin add github:system1970/opencode-antigravity-acp`.)*
+*(You can also install directly from GitHub via `opencode plugin add github:mattyatea/opencode-antigravity-acp`.)*
 
 ### Option 2: Clone into OpenCode's Auto-Discovered Plugin Folder
 
 OpenCode v2 automatically discovers local plugins placed under `~/.config/opencode/plugins/` (no build step required — the compiled `dist/gui-experimental.cjs` bundle is included):
 
 ```bash
-git clone https://github.com/system1970/opencode-antigravity-acp ~/.config/opencode/plugins/opencode-antigravity-acp
+git clone https://github.com/mattyatea/opencode-antigravity-acp ~/.config/opencode/plugins/opencode-antigravity-acp
 opencode service restart
 ```
 
 After restarting the OpenCode service, press `Ctrl+R` in OpenCode Desktop (if already open) and select any model under **Antigravity (ACP)** in the model picker.
+
+---
+
+## Multiple accounts
+
+You can give the plugin several Antigravity logins. A chat stays on its account. When that account returns a quota
+error (`RESOURCE_EXHAUSTED` / `429`) for the model's quota pool (Gemini, or Claude & GPT), the plugin moves the chat to
+the next account and runs the same request again there. It does not add delays or retry on the same account.
+
+- The account that hit the limit is skipped for that pool for `exhaustedMinutes` (default 60), then tried again.
+- New chats start on the account that last worked for the pool.
+- If output had already appeared before the error, the request is not repeated. The chat moves to the next account and
+  you send your message again.
+- When every account is out of quota, the normal 60-second cooldown applies, as with a single account.
+- History moves to the new account as plain text, like a model switch.
+
+### 1. Sign in to each extra account
+
+Your normal `agy` login is the first account. Each extra account signs in to its own folder, with file-based token
+storage so it does not share the OS keyring entry:
+
+```bash
+AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --gemini-dir ~/.agy-accounts/sub --login
+```
+
+### 2. List the accounts
+
+Create `~/.config/opencode/antigravity-acp-accounts.json` (or point `ANTIGRAVITY_ACP_ACCOUNTS_FILE` at another path):
+
+```json
+{
+  "accounts": [
+    { "id": "main" },
+    { "id": "sub", "geminiDir": "~/.agy-accounts/sub" }
+  ],
+  "exhaustedMinutes": 60
+}
+```
+
+An entry without `geminiDir` uses the normal `agy` login. Accounts are tried in this order. The file is read when the
+plugin loads; run `/reload` after editing it. Without the file the plugin uses the normal login only, exactly like
+upstream.
+
+> **Terms of Service.** Each account must be your own and used within its own plan. The Antigravity terms prohibit
+> "sharing, pooling, or reselling individual entitlements across multiple users". Moving to another account when one
+> runs out of quota can still be judged as pooling, and suspended accounts may be linked. You take that risk.
 
 ---
 
@@ -175,6 +223,7 @@ Set these in the environment of the process that loads the plugin.
 | `ANTIGRAVITY_ACP_PREAMBLE_FILE` | Overrides `~/.config/opencode/antigravity-acp-preamble.md`. |
 | `ANTIGRAVITY_ACP_DEBUG_TOOLS` | Only `1` enables logging. |
 | `ANTIGRAVITY_ACP_DEBUG_TOOLS_FILE` | Overrides `antigravity-acp-toolcalls.jsonl` in the OS temporary directory. |
+| `ANTIGRAVITY_ACP_ACCOUNTS_FILE` | Overrides `~/.config/opencode/antigravity-acp-accounts.json` ([multiple accounts](#multiple-accounts)). |
 
 ## Development
 
@@ -192,4 +241,4 @@ bun run build
 
 ## License
 
-[MIT](./LICENSE) © system1970
+[MIT](./LICENSE) © system1970. Multi-account changes © mattyatea.

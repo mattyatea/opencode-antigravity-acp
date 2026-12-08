@@ -396,6 +396,10 @@ export interface AcpProcessOptions {
   readonly binaryPath?: string
   readonly extraDirs?: readonly string[]
   readonly dangerouslySkipPermissions?: boolean
+  /** Extra `agy acp` arguments (multi-account: `--gemini-dir <dir>`). */
+  readonly extraArgs?: readonly string[]
+  /** Extra environment merged over the spawn env (multi-account: file token storage). */
+  readonly extraEnv?: Readonly<Record<string, string>>
   readonly onUpdate?: (sessionId: string, update: AcpSessionUpdate) => void
   readonly onPermissionRequest?: (
     params: AcpPermissionRequestParams,
@@ -502,7 +506,7 @@ export function buildAgySpawnOptions(
   return {
     cwd: options.cwd,
     stdio: ["pipe", "pipe", "pipe"],
-    env: buildAgySpawnEnv(),
+    env: { ...buildAgySpawnEnv(), ...(options.extraEnv ?? {}) },
     detached: platform !== "win32",
     windowsHide: true,
   }
@@ -528,6 +532,7 @@ export class AcpProcess {
     for (const dir of options.extraDirs ?? []) {
       if (dir) args.push("--add-dir", dir)
     }
+    args.push(...(options.extraArgs ?? []))
 
     const binary = options.binaryPath ?? resolveAgyBinary()
     this.binary = binary
