@@ -52,6 +52,7 @@ This plugin follows the same official-harness architecture used by tools like **
 
 - **Seamless cross-model & fast same-process switching (T3-Code-style `create_with_handoff`):** switch freely between Antigravity ACP and normal OpenCode models—or between different Antigravity models on the same `agy acp` process—in the same session with no lock-outs and no lost context. By default, the normal ACP-to-ACP flow sends only the raw latest human prompt + image attachments via `buildThinAcpPromptBlocks`. Switching models or returning from normal-model turns starts a fresh `agy acp` session (`session/new`) and restores the earlier conversation via a plain-text-only handoff (`buildTextOnlyHandoffPromptBlocks`: ONLY `[Historical user]` / `[Historical assistant]` text, 16k cap, dropping all reasoning, tool calls, tool results, schemas, todos, approvals) followed by the latest prompt. No tool/reasoning replay, ever. Toggling ACP modes reconnects automatically with the same seamless restore.
 - **Code Mode by default + Pure ACP opt-out:** attaches only the single `oc` Code Mode MCP server (`execute`, `subagent`, etc.) without injecting tool schemas (switch via the ACP popover: `+ Code Mode` vs `Pure ACP`). Pure ACP opt-out uses `mcpServers: []` (zero bridged MCPs, 100% native `agy acp`).
+- **Direct tool gateway on OpenCode with `ctx.mcp.serve`:** when OpenCode serves a session's tools as its own MCP server (`opencode mcp serve`, `ctx.mcp.serve`), the `oc` server hands agy's calls to it and OpenCode runs them in-process with the session's agent, permissions, hooks, Code Mode, and MCP connections (`7si_*` and other MCP servers through `execute`). The answer goes straight back to agy instead of ending the model step for OpenCode to run the tool and resume, and agy's calls show as `oc_<tool>` parts. The server password and MCP credentials stay in OpenCode; agy only gets the loopback relay's own token. On OpenCode without `ctx.mcp.serve` the plugin keeps the relay round trip. Set `ANTIGRAVITY_ACP_TOOL_GATEWAY=relay` to force the relay.
 - **Native tool cards:** known `agy` tools use [OpenCode display names and fields](#native-tool-names) in either ACP mode; `agy` still executes them.
 - **Accurate token & context usage reporting:** tracks live `usage_update` context size and per-turn token usage (preserving usage on interrupts and isolating turns cleanly).
 - **Robust process & session lifecycle:** process-group teardown, stdio guards, prompt deadlines and `AbortSignal` cancellation, plus session-scoped cleanup when OpenCode sessions are deleted.
@@ -236,6 +237,7 @@ Set these in the environment of the process that loads the plugin.
 | `ANTIGRAVITY_ACP_DEBUG_TOOLS` | Only `1` enables logging. |
 | `ANTIGRAVITY_ACP_DEBUG_TOOLS_FILE` | Overrides `antigravity-acp-toolcalls.jsonl` in the OS temporary directory. |
 | `ANTIGRAVITY_ACP_ACCOUNTS_FILE` | Overrides `~/.config/opencode/antigravity-acp-accounts.json` ([multiple accounts](#multiple-accounts)). |
+| `ANTIGRAVITY_ACP_TOOL_GATEWAY` | `relay` keeps the relay round trip even when OpenCode has `ctx.mcp.serve`. |
 
 ## Development
 

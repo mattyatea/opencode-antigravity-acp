@@ -21,6 +21,13 @@ export interface McpRelayHandlers {
     args: unknown,
     signal: AbortSignal,
   ) => Promise<McpCallToolResult>
+  /**
+   * Direct gateway: when set, every JSON-RPC message goes here instead of the
+   * relay handling above (OpenCode's own MCP server for the session, which runs
+   * tools in-process). Resolves to the response, or `undefined` for a
+   * notification. Aborts when agy drops the request.
+   */
+  readonly serve?: (sessionID: string, message: unknown, signal: AbortSignal) => Promise<unknown>
 }
 
 export function normalizeMcpInputSchema(schema: any): Record<string, any> {
@@ -217,6 +224,28 @@ export class McpRelayServer {
       } catch {
         res.writeHead(400, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }))
+        return
+      }
+
+      if (this.handlers.serve) {
+        const ac = new AbortController()
+        const onClose = () => {
+          if (!res.writableFinished) ac.abort()
+        }
+        res.on("close", onClose)
+        let response: unknown
+        try {
+          response = await this.handlers.serve(sessionID, msg, ac.signal)
+        } finally {
+          res.off("close", onClose)
+        }
+        if (res.writableEnded) return
+        if (response === undefined) {
+          res.writeHead(202)
+          res.end()
+          return
+        }
+        this.sendJsonRpc(res, response)
         return
       }
 

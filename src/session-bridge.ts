@@ -92,6 +92,28 @@ const NATIVE_SHADOWED_TOOLS = new Set([
   OPENCODE_QUESTION_TOOL,
 ])
 
+/** Left out of the gateway's tool list: agy has its own (or bridges them, like ask_question). */
+const GATEWAY_EXCLUDED_TOOLS = [...NATIVE_SHADOWED_TOOLS]
+
+/**
+ * The OpenCode tool and arguments of an agy call to the `oc` server, shown as
+ * `oc_<tool>` when OpenCode runs it directly (agy names it `mcp_oc_<tool>`, or
+ * wraps it in `call_mcp_tool` when it loads client MCP servers lazily).
+ */
+export function ocGatewayCall(name: string, rawInput: unknown): { readonly tool: string; readonly input: unknown } | undefined {
+  if (!isOcRelayToolCall(name, rawInput)) return undefined
+  if (name.startsWith("mcp_oc_")) return { tool: name.slice("mcp_oc_".length), input: rawInput ?? {} }
+  const wrapper = rawInput && typeof rawInput === "object" ? (rawInput as Record<string, unknown>) : {}
+  const tool = wrapper.ToolName ?? wrapper.toolName ?? wrapper.tool_name ?? wrapper.name ?? wrapper.tool
+  let input = wrapper.Arguments ?? wrapper.arguments ?? wrapper.args ?? wrapper.input ?? {}
+  if (typeof input === "string") {
+    try {
+      input = JSON.parse(input)
+    } catch {}
+  }
+  return { tool: typeof tool === "string" && tool ? tool : "call", input }
+}
+
 export interface SessionContextSnapshot {
   readonly systemText: string
   readonly agent: string
@@ -456,8 +478,11 @@ function buildDescriptors(
  * Pure ACP is a constant; Code Mode fingerprints the live snapshot so a
  * warmed empty-list session or a mid-session tool change is detectable.
  */
-function acpToolsSignatureFor(s: BridgeSession): string {
+function acpToolsSignatureFor(s: BridgeSession, gateway = false): string {
   if (!s.codeModeEnabled) return "pure"
+  // OpenCode serves the gateway list itself (the session model's own tools and
+  // Code Mode), so it never starts empty and the snapshot does not change it.
+  if (gateway) return "code:gateway"
   const snap = s.contextSnapshot
   if (!snap) return "code:__missing__"
   return `code:${snap.toolSignature}`
@@ -510,6 +535,8 @@ export class SessionBridgeManager {
    * mode turns the terminal sandbox on (no network, hidden paths).
    */
   readonly bypassPermissions: boolean
+  /** OpenCode serves the `oc` MCP server itself (`ctx.mcp.serve`); otherwise the relay round trip is used. */
+  readonly directGateway: boolean
   /** `${accountId}\0${bucket}` → time until which the account is skipped for that quota pool. */
   private accountExhausted = new Map<string, number>()
   /** Account that last worked per quota pool: new sessions start there. */
@@ -540,6 +567,12 @@ export class SessionBridgeManager {
     if (sharedCatalog && sharedCatalog.length > 0) {
       this.catalog = sharedCatalog
     }
+    // OpenCode with `ctx.mcp.serve` runs the session's tools in-process as its
+    // own MCP server: agy's calls return directly, without ending the model
+    // step for OpenCode to run the tool and resume. Older OpenCode keeps the relay.
+    const mcp = (ctx as any)?.mcp
+    this.directGateway =
+      typeof mcp?.serve === "function" && process.env.ANTIGRAVITY_ACP_TOOL_GATEWAY !== "relay"
     this.mcpRelay = new McpRelayServer({
       getTools: (sessionID) => {
         const s = this.sessions.get(sessionID)
@@ -547,6 +580,15 @@ export class SessionBridgeManager {
       },
       callTool: (sessionID, toolName, args, signal) =>
         this.handleIncomingMcpCall(sessionID, toolName, args, signal),
+      ...(this.directGateway
+        ? {
+            serve: (sessionID: string, message: unknown, signal: AbortSignal) =>
+              Effect.runPromise(
+                mcp.serve({ sessionID, message, exclude: GATEWAY_EXCLUDED_TOOLS }) as Effect.Effect<unknown>,
+                { signal },
+              ),
+          }
+        : {}),
     })
   }
 
@@ -1715,7 +1757,7 @@ export class SessionBridgeManager {
         // (warmed empty list, or mid-session tool/agent change), refresh the
         // ACP session on the SAME proc (no extra spawn) with the correct tools.
         // freshSession=true arms the plain-text handoff so history is preserved.
-        if (s.acpToolsSignature !== undefined && s.acpToolsSignature !== acpToolsSignatureFor(s)) {
+        if (s.acpToolsSignature !== undefined && s.acpToolsSignature !== acpToolsSignatureFor(s, this.directGateway)) {
           const proc = s.proc
           const staleId = s.acpSessionId
           try {
@@ -1745,7 +1787,7 @@ export class SessionBridgeManager {
             if (!res?.sessionId) throw new Error("empty sessionId from refreshed ACP session")
             s.acpSessionId = String(res.sessionId)
             s.pendingPreambleSessionId = s.acpSessionId
-            s.acpToolsSignature = acpToolsSignatureFor(s)
+            s.acpToolsSignature = acpToolsSignatureFor(s, this.directGateway)
             s.lastModelId = undefined
             s.lastModeApplied = undefined
             s.lastError = null
@@ -1957,7 +1999,7 @@ export class SessionBridgeManager {
           s.pendingPreambleSessionId =
             freshSession || deliveredPreambleId !== s.acpSessionId ? s.acpSessionId : undefined
         }
-        s.acpToolsSignature = acpToolsSignatureFor(s)
+        s.acpToolsSignature = acpToolsSignatureFor(s, this.directGateway)
         s.lastError = null
         // A warm-driven fresh *replacement* (a stored id existed but resume
         // failed) owns no server-side history: arm the text-handoff restore
@@ -2661,7 +2703,10 @@ export class SessionBridgeManager {
       let displayName = turn.activeNativeTools.get(callId)
       const updateName = String(update.name ?? update.kind ?? "tool")
       const updateInput = update.rawInput ?? update.args
-      if (displayName !== undefined && isOcRelayToolCall(updateName, updateInput)) {
+      // With the direct gateway an `oc` call runs inside OpenCode and returns to
+      // agy directly, so it is shown like agy's own tools instead of relayed.
+      const ocCall = this.directGateway ? ocGatewayCall(updateName, updateInput) : undefined
+      if (displayName !== undefined && !this.directGateway && isOcRelayToolCall(updateName, updateInput)) {
         // The wrapper was only recognisable from a later update: keep showing
         // it, but stop it from blocking the relayed call it is waiting on.
         ;(turn.relayWrapperIds ??= new Set()).add(callId)
@@ -2670,7 +2715,7 @@ export class SessionBridgeManager {
       if (displayName === undefined) {
         const name = updateName
         // Relayed MCP calls already have their own OpenCode tool parts.
-        if (isOcRelayToolCall(name, updateInput)) {
+        if (!this.directGateway && isOcRelayToolCall(name, updateInput)) {
           turn.relayedUpdateIds.add(callId)
           return
         }
@@ -2678,7 +2723,9 @@ export class SessionBridgeManager {
 
         this.closeOpenBlocks(turn)
         const rawInput = update.rawInput ?? update.args ?? {}
-        const { toolName, input } = mapNativeTool(name, update.kind, rawInput)
+        const { toolName, input } = ocCall
+          ? { toolName: `oc_${ocCall.tool}`, input: ocCall.input }
+          : mapNativeTool(name, update.kind, rawInput)
         displayName = toolName
         turn.activeNativeTools.set(callId, displayName)
         logNativeTool(name, update.kind, rawInput, displayName)
