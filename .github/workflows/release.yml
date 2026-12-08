@@ -1,0 +1,88 @@
+name: Release
+
+# Manual release: Actions → Release → Run workflow (branch main).
+# Bumps package.json, publishes to npm with Trusted Publishing (OIDC, no token),
+# then pushes the release commit and tag and creates a GitHub release.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump (patch = fixes, minor = features, major = breaking)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      dry-run:
+        description: Check and pack without publishing or pushing
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: write # push the release commit and tag, create the GitHub release
+      id-token: write # npm Trusted Publishing (OIDC) and provenance
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          # No registry-url / NODE_AUTH_TOKEN: auth is OIDC Trusted Publishing.
+      - run: npm install --global npm@11 --registry=https://registry.npmjs.org
+
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+
+      - name: Bump version
+        id: version
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npm version "${{ inputs.bump }}" --no-git-tag-version
+          version="$(node -p "require('./package.json').version")"
+          if npm view "$(node -p "require('./package.json').name")@$version" version >/dev/null 2>&1; then
+            echo "Version $version is already on npm" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - run: bun run build
+
+      - name: Commit and tag
+        run: |
+          git add -A
+          git commit -m "chore(release): v${{ steps.version.outputs.version }}"
+          git tag "v${{ steps.version.outputs.version }}"
+
+      - name: Pack
+        run: npm pack --dry-run
+
+      - name: Publish to npm (Trusted Publishing)
+        run: |
+          args=(publish --provenance --access public --registry=https://registry.npmjs.org)
+          if [ "${{ inputs.dry-run }}" = "true" ]; then args+=(--dry-run); fi
+          npm "${args[@]}"
+
+      - name: Push release commit and tag
+        if: ${{ !inputs.dry-run }}
+        run: git push origin HEAD:main "v${{ steps.version.outputs.version }}"
+
+      - name: Create GitHub release
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ steps.version.outputs.version }}" --generate-notes --title "v${{ steps.version.outputs.version }}"

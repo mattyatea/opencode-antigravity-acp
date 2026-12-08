@@ -234,6 +234,21 @@ bun test
 bun run build
 ```
 
+## Releasing
+
+Releases are published from GitHub Actions with npm Trusted Publishing (OIDC). No npm token is stored anywhere.
+
+1. Merge the changes to `main`.
+2. Open **Actions → Release → Run workflow** on `main`.
+3. Pick the bump: `patch` for fixes, `minor` for features, `major` for breaking changes. Check `dry-run` to try it
+   without publishing.
+
+The workflow runs the typecheck and tests, bumps `package.json`, builds, publishes to npm with provenance, then pushes
+the `chore(release): vX.Y.Z` commit and the `vX.Y.Z` tag and creates a GitHub release with generated notes.
+
+npm Trusted Publisher settings for `@aislop-inc/opencode-antigravity-acp`: provider GitHub Actions, owner `mattyatea`,
+repository `opencode-antigravity-acp`, workflow `release.yml`, environment `npm-publish`.
+
 ## Contributing & Security
 
 - See [CONTRIBUTING.md](./CONTRIBUTING.md) for development workflow and safety invariants.
