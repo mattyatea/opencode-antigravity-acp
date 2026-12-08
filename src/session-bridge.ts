@@ -480,8 +480,9 @@ function buildDescriptors(
  */
 function acpToolsSignatureFor(s: BridgeSession, gateway = false): string {
   if (!s.codeModeEnabled) return "pure"
-  // OpenCode serves the gateway list itself (the session model's own tools and
-  // Code Mode), so it never starts empty and the snapshot does not change it.
+  // OpenCode serves the gateway list itself (Code Mode's execute and the
+  // session's direct tools), so it never starts empty, and calls resolve by
+  // name when they run: a list agy cached earlier needs no session refresh.
   if (gateway) return "code:gateway"
   const snap = s.contextSnapshot
   if (!snap) return "code:__missing__"
