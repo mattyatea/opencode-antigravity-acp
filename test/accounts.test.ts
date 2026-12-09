@@ -6,6 +6,7 @@ import {
   accountArgs,
   accountEnv,
   parseAccountsConfig,
+  splitAccountModelId,
   type AcpAccountsConfig,
 } from "../src/accounts.js"
 import { ACCOUNT_ROTATED_FINISH, SessionBridgeManager } from "../src/session-bridge.js"
@@ -159,6 +160,67 @@ describe("accounts config", () => {
     expect(accountEnv({ id: "main" })).toEqual({})
     expect(accountArgs({ id: "sub", geminiDir: "/x" })).toEqual(["--gemini-dir", "/x"])
     expect(accountEnv({ id: "sub", geminiDir: "/x" })).toEqual({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" })
+  })
+})
+
+describe("account-pinned models (<model>@<account>)", () => {
+  test("splits only suffixes that name a configured account", () => {
+    const accounts = twoAccounts.accounts
+    expect(splitAccountModelId("gemini-4-neon@sub", accounts)).toEqual({ modelID: "gemini-4-neon", accountId: "sub" })
+    expect(splitAccountModelId("gemini-4-neon@nope", accounts)).toEqual({ modelID: "gemini-4-neon@nope" })
+    expect(splitAccountModelId("gemini-4-neon", accounts)).toEqual({ modelID: "gemini-4-neon" })
+  })
+
+  test("a pinned model runs on its account from the first turn", async () => {
+    const { ctx } = makeMockCtx()
+    const f = makeFactory({ "/tmp/agy-sub": [say("from sub")] })
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
+      createProc: f.create,
+      accounts: twoAccounts,
+    })
+    const lm = bridge.createLanguageModel("gemini-4-hydrogen@sub")
+    expect(lm.modelId).toBe("gemini-4-hydrogen@sub")
+    const parts = await readAllParts((await lm.doStream(turn("x", "ses-pin-1"))).stream)
+    expect(textOf(parts)).toContain("from sub")
+    expect(f.procs.map((p) => p.account)).toEqual(["/tmp/agy-sub"])
+    await bridge.disposeAll()
+  })
+
+  test("quota on a pinned account stops without rotating or a pool-wide cooldown", async () => {
+    const { ctx } = makeMockCtx()
+    const f = makeFactory({ default: [failWithQuota], "/tmp/agy-sub": [say("sub works")] })
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
+      createProc: f.create,
+      accounts: twoAccounts,
+    })
+    const pinnedMain = bridge.createLanguageModel("gemini-4-hydrogen@main")
+    const parts = await readAllParts((await pinnedMain.doStream(turn("x", "ses-pin-2"))).stream)
+    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("quota_account_pinned")
+    expect(textOf(parts)).toContain('"(sub)"')
+    expect(f.procs.map((p) => p.account)).toEqual(["default"])
+    expect(bridge.getState("ses-pin-2").cooldownUntil).toBeNull()
+
+    // Switching the same chat to the sub account's model works right away.
+    const pinnedSub = bridge.createLanguageModel("gemini-4-hydrogen@sub")
+    const parts2 = await readAllParts((await pinnedSub.doStream(turn("x", "ses-pin-2", "again"))).stream)
+    expect(textOf(parts2)).toContain("sub works")
+    expect(f.procs.map((p) => p.account)).toEqual(["default", "/tmp/agy-sub"])
+    expect(f.procs[0]!.fake._state.killed).toBe(true)
+    await bridge.disposeAll()
+  })
+
+  test("automatic sessions skip an account a pinned model exhausted", async () => {
+    const { ctx } = makeMockCtx()
+    const f = makeFactory({ default: [failWithQuota], "/tmp/agy-sub": [say("auto on sub")] })
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
+      createProc: f.create,
+      accounts: twoAccounts,
+    })
+    await readAllParts((await bridge.createLanguageModel("gemini-4-hydrogen@main").doStream(turn("x", "ses-pin-3"))).stream)
+    const auto = await readAllParts((await bridge.createLanguageModel("gemini-4-hydrogen").doStream(turn("x", "ses-pin-4"))).stream)
+    expect(textOf(auto)).toContain("auto on sub")
+    expect(f.procs.map((p) => p.account)).toEqual(["default", "/tmp/agy-sub"])
+    await bridge.disposeAll()
   })
 })
 

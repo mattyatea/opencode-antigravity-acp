@@ -29,9 +29,11 @@ import {
   accountArgs,
   accountEnv,
   loadAccountsConfig,
+  splitAccountModelId,
   type AcpAccount,
   type AcpAccountsConfig,
 } from "./accounts.js"
+import { adaptOcResponseForAgy, isHiddenFromAgy, summarizeCodeModeCatalog } from "./agy-tools.js"
 import { logNativeTool } from "./debug-tools-log.js"
 import {
   ACP_PROVIDER_ID,
@@ -234,6 +236,8 @@ interface BridgeSession {
   accountId?: string
   /** Account the installed `proc` was spawned with. */
   procAccountId?: string
+  /** Account named by the current turn's model (`<model>@<account>`): no automatic rotation. */
+  pinnedAccountId?: string
 }
 
 interface WarmSpare {
@@ -461,6 +465,7 @@ function buildDescriptors(
   for (const [toolName, info] of Object.entries(tools)) {
     if (toolName === ACP_PROVIDER_ID) continue
     if (!includeNativeShadowed && NATIVE_SHADOWED_TOOLS.has(toolName)) continue
+    if (isHiddenFromAgy(toolName)) continue
     const safeName = sanitizeMcpToolName(toolName, used)
     mcpSafeToOriginal.set(safeName, toolName)
     mcpDescriptors.push({
@@ -538,6 +543,8 @@ export class SessionBridgeManager {
   readonly bypassPermissions: boolean
   /** OpenCode serves the `oc` MCP server itself (`ctx.mcp.serve`); otherwise the relay round trip is used. */
   readonly directGateway: boolean
+  /** Per OpenCode session: summary of the Code Mode catalog from the `oc` server's `initialize`, added to `execute`. */
+  private ocCatalogSummary = new Map<string, string>()
   /** `${accountId}\0${bucket}` → time until which the account is skipped for that quota pool. */
   private accountExhausted = new Map<string, number>()
   /** Account that last worked per quota pool: new sessions start there. */
@@ -583,11 +590,22 @@ export class SessionBridgeManager {
         this.handleIncomingMcpCall(sessionID, toolName, args, signal),
       ...(this.directGateway
         ? {
-            serve: (sessionID: string, message: unknown, signal: AbortSignal) =>
-              Effect.runPromise(
+            serve: async (sessionID: string, message: unknown, signal: AbortSignal) => {
+              const response = await Effect.runPromise(
                 mcp.serve({ sessionID, message, exclude: GATEWAY_EXCLUDED_TOOLS }) as Effect.Effect<unknown>,
                 { signal },
-              ),
+              )
+              const method = String((message as { method?: unknown } | null)?.method ?? "")
+              if (method === "initialize") {
+                const instructions = (response as { result?: { instructions?: unknown } } | undefined)?.result
+                  ?.instructions
+                if (typeof instructions === "string") {
+                  const summary = summarizeCodeModeCatalog(instructions)
+                  if (summary) this.ocCatalogSummary.set(sessionID, summary)
+                }
+              }
+              return adaptOcResponseForAgy(response, method, this.ocCatalogSummary.get(sessionID))
+            },
           }
         : {}),
     })
@@ -816,6 +834,31 @@ export class SessionBridgeManager {
 
   // ---- Multi-account -------------------------------------------------------
 
+  /** IDs of the configured accounts, in order. */
+  accountIds(): readonly string[] {
+    return this.accountsConfig.accounts.map((a) => a.id)
+  }
+
+  /**
+   * Quota stop on an account-pinned model: the user chose the account, so the
+   * session does not move. The account is skipped by automatic sessions for
+   * this pool, and no pool-wide cooldown is tripped, so the same model on
+   * another account can be picked right away.
+   */
+  private finishPinnedQuota(s: BridgeSession, turn: ActiveTurn, bucket: QuotaBucket, detail: string): void {
+    const account = s.pinnedAccountId!
+    this.accountExhausted.set(`${account}\0${bucket}`, Date.now() + this.accountsConfig.exhaustedMs)
+    const others = this.accountsConfig.accounts.map((a) => a.id).filter((id) => id !== account)
+    const hint = others.length > 0 ? ` Pick the same model for another account, such as "(${others[0]})".` : ""
+    s.lastError = `Account "${account}" hit its ${bucket} quota.`
+    this.finishTurnCleanStop(
+      s,
+      turn,
+      `Antigravity account "${account}" hit its ${bucket} quota.${hint}\n${detail.trim()}`,
+      "quota_account_pinned",
+    )
+  }
+
   private accountById(id: string | undefined): AcpAccount | undefined {
     if (!id) return undefined
     return this.accountsConfig.accounts.find((a) => a.id === id)
@@ -894,8 +937,16 @@ export class SessionBridgeManager {
    * With every account exhausted it stays put and the normal quota breaker
    * handles the failure.
    */
-  private assignAccountForTurn(s: BridgeSession, bucket: QuotaBucket): void {
+  private assignAccountForTurn(s: BridgeSession, bucket: QuotaBucket, pinned?: string): void {
     const hasLiveState = Boolean(s.proc || s.acpSessionId)
+    if (pinned && this.accountById(pinned)) {
+      const onAccount = this.accountById(s.accountId)?.id ?? this.accountById(s.procAccountId)?.id
+      if (hasLiveState && onAccount !== undefined && onAccount !== pinned) this.moveSessionToAccount(s, pinned)
+      else if (hasLiveState && onAccount === undefined && pinned !== this.accountsConfig.accounts[0]!.id) {
+        this.moveSessionToAccount(s, pinned)
+      } else s.accountId = pinned
+      return
+    }
     // A session that already runs (or has a stored id) without a recorded
     // account is on the first account: that is where it was started.
     const currentId =
@@ -2646,6 +2697,12 @@ export class SessionBridgeManager {
           const bucket = quotaBucketForModel(s.lastModelId ?? "")
           // Multi-account: move to the next account with quota left instead of
           // tripping the pool breaker (only when every account is exhausted).
+          if (s.pinnedAccountId && ACCOUNT_QUOTA_PATTERN.test(text)) {
+            if (s.proc && !s.proc.isClosed && s.acpSessionId) s.proc.notifyCancel(s.acpSessionId)
+            this.finishPinnedQuota(s, turn, bucket, text)
+            this.notifyChanged(s.sessionID)
+            return
+          }
           const fromAccount = s.accountId ?? this.accountsConfig.accounts[0]!.id
           const nextAccount = this.rotateAccountOnQuota(s, bucket, text)
           if (nextAccount) {
@@ -2901,12 +2958,17 @@ export class SessionBridgeManager {
     })
   }
 
-  createLanguageModel(modelID: string): LanguageModelV3 {
+  createLanguageModel(requestedModelID: string): LanguageModelV3 {
     const bridge = this
+    // `<model>@<account>` pins the turn to one account; the rest of the turn uses the plain model ID.
+    const { modelID, accountId: pinnedAccountId } = splitAccountModelId(
+      requestedModelID,
+      this.accountsConfig.accounts,
+    )
     return {
       specificationVersion: "v3",
       provider: ACP_PROVIDER_ID,
-      modelId: modelID,
+      modelId: requestedModelID,
       supportedUrls: {},
       async doGenerate(options: LanguageModelV3CallOptions) {
         const { stream } = await this.doStream(options)
@@ -3134,7 +3196,8 @@ export class SessionBridgeManager {
           // Multi-account: keep the session's account unless it recently hit
           // this model's quota pool; then start on the next account with quota.
           await bridge.restoreSessionAccount(s)
-          bridge.assignAccountForTurn(s, quotaBucketForModel(modelID))
+          s.pinnedAccountId = pinnedAccountId
+          bridge.assignAccountForTurn(s, quotaBucketForModel(modelID), pinnedAccountId)
 
           const needsHandoff = hasUnseenNonAcpAssistantHistory(options.prompt)
           if (needsHandoff) {
@@ -3365,6 +3428,12 @@ export class SessionBridgeManager {
                     // resumes the same session seamlessly.
                     const bucket = quotaBucketForModel(s.lastModelId ?? modelID)
                     // Multi-account: move to the next account with quota left.
+                    if (s.pinnedAccountId && ACCOUNT_QUOTA_PATTERN.test(error.message)) {
+                      if (!proc.isClosed) proc.notifyCancel(acpSessionId)
+                      bridge.finishPinnedQuota(s, turn, bucket, error.message)
+                      bridge.notifyChanged(sessionID)
+                      return
+                    }
                     const fromAccount = s.accountId ?? bridge.accountsConfig.accounts[0]!.id
                     const nextAccount = bridge.rotateAccountOnQuota(s, bucket, error.message)
                     if (nextAccount) {

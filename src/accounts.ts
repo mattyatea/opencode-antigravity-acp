@@ -110,6 +110,24 @@ export function loadAccountsConfig(env: NodeJS.ProcessEnv = process.env): AcpAcc
   }
 }
 
+/** Separator of account-pinned model IDs: `gemini-4-neon@sub` runs Gemini 4 Neon on account `sub`. */
+export const ACCOUNT_MODEL_SEPARATOR = "@"
+
+/**
+ * Splits an account-pinned model ID. Only a suffix naming a configured
+ * account counts; anything else is returned unchanged as the model ID.
+ */
+export function splitAccountModelId(
+  id: string,
+  accounts: readonly AcpAccount[],
+): { readonly modelID: string; readonly accountId?: string } {
+  const at = id.lastIndexOf(ACCOUNT_MODEL_SEPARATOR)
+  if (at <= 0) return { modelID: id }
+  const accountId = id.slice(at + 1)
+  if (!accounts.some((a) => a.id === accountId)) return { modelID: id }
+  return { modelID: id.slice(0, at), accountId }
+}
+
 /** Extra `agy acp` arguments for an account. */
 export function accountArgs(account: AcpAccount | undefined): string[] {
   return account?.geminiDir ? ["--gemini-dir", account.geminiDir] : []

@@ -153,6 +153,18 @@ An entry without `geminiDir` uses the normal `agy` login. Accounts are tried in 
 plugin loads; run `/reload` after editing it. Without the file the plugin uses the normal login only, exactly like
 upstream.
 
+### Choosing the account by hand
+
+With two or more accounts, the model picker also lists every model once per account, such as
+**Gemini 4 Neon (sub)** (`antigravity-acp/gemini-4-neon@sub`). The plain model (without an account) picks the account
+automatically as described above.
+
+- A model with an account always runs on that account. Switching to another account's model in the same chat moves the
+  chat there, carrying the history as plain text.
+- When that account runs out of quota, the chat does not move. The reply says so and names another account. Pick that
+  account's model to continue; no pool-wide cooldown blocks it. Automatic chats skip the exhausted account for
+  `exhaustedMinutes`.
+
 ### Bypass all permissions
 
 Add `"bypassPermissions": true` to the same file (or set `ANTIGRAVITY_ACP_BYPASS_PERMISSIONS=1`) to let agy run every

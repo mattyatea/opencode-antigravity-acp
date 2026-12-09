@@ -280,6 +280,8 @@ export class McpRelayServer {
           name: t.name,
           description: stripUnsafeInternalLines(t.description || "") || `Tool: ${t.name}`,
           inputSchema: normalizeMcpInputSchema(t.inputSchema),
+          // agy loads client MCP tools lazily; keep Code Mode's entry point loaded up front.
+          ...(t.name === "execute" ? { _meta: { "antigravity/alwaysLoad": true } } : {}),
         }))
         result = { tools }
       } else if (method === "tools/call") {

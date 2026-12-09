@@ -6,11 +6,29 @@ import {
   sanitizeForAcpModel,
   sanitizeForNonAcpModel,
 } from "./history-sanitizer.js"
+import { ACCOUNT_MODEL_SEPARATOR } from "./accounts.js"
 import { AcpRpc } from "./rpc.js"
 import { SessionBridgeManager } from "./session-bridge.js"
 
-function buildModelEntries(models: readonly AcpDiscoveredModel[], bridgeGeneration: string): any[] {
-  return models.map((m) => ({
+function buildModelEntries(
+  models: readonly AcpDiscoveredModel[],
+  bridgeGeneration: string,
+  accountIds: readonly string[] = [],
+): any[] {
+  // With several accounts, each model is also listed once per account
+  // (`<model>@<account>`, "Name (account)") to pick the account by hand.
+  const pinned =
+    accountIds.length > 1
+      ? accountIds.flatMap((account) =>
+          models.map((m) => ({
+            ...m,
+            id: `${m.id}${ACCOUNT_MODEL_SEPARATOR}${account}`,
+            name: `${m.name} (${account})`,
+            family: m.family ?? m.id,
+          })),
+        )
+      : []
+  return [...models, ...pinned].map((m) => ({
     id: m.id,
     modelID: m.id,
     providerID: ACP_PROVIDER_ID,
@@ -85,7 +103,7 @@ export default Plugin.define({
             activation: "enabled",
             package: "aisdk:antigravity-acp",
           } as any,
-          models: buildModelEntries(bridge.getModels(), bridgeGeneration) as any,
+          models: buildModelEntries(bridge.getModels(), bridgeGeneration, bridge.accountIds()) as any,
         })
       })
 
